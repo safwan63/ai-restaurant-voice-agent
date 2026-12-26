@@ -1,0 +1,53 @@
+flowchart TD
+    %% Reservation Workflow Diagram - AI Restaurant Voice Agent
+
+    Start(["Customer Starts Conversation"]) --> Greeting["Frontend Displays Greeting:<br/>'Hello! Welcome to our restaurant.<br/>How can I help you?'"]
+    Greeting --> Input["Customer Speaks (Web Speech API)<br/>or Types Message"]
+    Input --> PostChat["POST /api/chat<br/>{message, history}"]
+
+    PostChat --> KeyCheck{"GROQ_API_KEY<br/>configured?"}
+    KeyCheck -- "No" --> Err500["HTTP 500:<br/>Groq API key is missing."]
+    KeyCheck -- "Yes" --> EmptyCheck{"Message<br/>non-empty?"}
+    EmptyCheck -- "No" --> Err400["HTTP 400:<br/>Message cannot be empty."]
+
+    EmptyCheck -- "Yes" --> Handoff{"detect_handoff()<br/>keyword match?"}
+    Handoff -- "Yes" --> HandoffOut["Return status='handoff_required'<br/>handoff_required=true<br/>Message flags for human receptionist"]
+
+    Handoff -- "No" --> Unclear{"detect_unclear_input()<br/>exact phrase match?"}
+    Unclear -- "Yes" --> UnclearOut["Return status='clarification_required'<br/>Ask customer to repeat or rephrase"]
+
+    Unclear -- "No" --> BuildPrompt["Build System Prompt (Asia/Kolkata)<br/>+ Last 12 History Messages + User Message"]
+    BuildPrompt --> LLMCall["Call Groq LLM (openai/gpt-oss-120b)<br/>tools=[create_reservation, check_reservation]"]
+
+    LLMCall --> IntentType{"Customer Intent"}
+
+    IntentType -- "Check Existing Reservation" --> CheckTool["Call check_reservation(reservation_id)"]
+    CheckTool --> DBRead[("SQLite SELECT by id<br/>(reservations.db)")]
+    DBRead --> FoundCheck{"Record found?"}
+    FoundCheck -- "Yes" --> ReturnRecord["Return reservation dict to LLM"]
+    FoundCheck -- "No" --> ReturnNotFound["Return 'Reservation not found.' to LLM"]
+    ReturnRecord --> ExplainResult["Second Groq Call:<br/>Explain Tool Result in Natural Language"]
+    ReturnNotFound --> ExplainResult
+
+    IntentType -- "Create / Modify Booking Info" --> DetailsCheck{"All 4 details collected?<br/>1. Name<br/>2. Guests<br/>3. Date<br/>4. Time"}
+    DetailsCheck -- "No (Missing / Ambiguous)" --> AskOne["Ask One Question at a Time<br/>(Never invent name, count, or date)"]
+    AskOne --> SpeakAndDisplay["Return JSON -> Display in Chat UI<br/>& Speak via Web Speech Synthesis"]
+
+    DetailsCheck -- "Yes" --> Confirmed{"Explicit confirmation<br/>after summary?"}
+    Confirmed -- "No" --> Summarize["Summarize Reservation Details<br/>& Ask for Explicit Confirmation"]
+    Summarize --> SpeakAndDisplay
+
+    Confirmed -- "Yes" --> CreateTool["Call create_reservation(name, guests, date, time)"]
+    CreateTool --> Validate{"Validate Inputs<br/>name non-empty<br/>guests int >= 1<br/>date YYYY-MM-DD >= today<br/>time HH:MM"}
+    Validate -- "Invalid" --> ToolErr["Return Validation Error JSON to LLM"]
+    ToolErr --> ExplainResult
+
+    Validate -- "Valid" --> DBWrite[("SQLite INSERT<br/>status = 'request_received'")]
+    DBWrite --> ToolOK["Return status='success' &<br/>reservation_id to LLM"]
+    ToolOK --> ExplainResult
+
+    ExplainResult --> SpeakAndDisplay
+    HandoffOut --> SpeakAndDisplay
+    UnclearOut --> SpeakAndDisplay
+    SpeakAndDisplay --> EndOrContinue(["Await Next Turn or End"])
+    EndOrContinue --> Input

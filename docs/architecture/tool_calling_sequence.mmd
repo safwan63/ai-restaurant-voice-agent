@@ -1,0 +1,63 @@
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant Browser as Frontend (script.js / Web Speech API)
+    participant API as FastAPI Backend (main.py)
+    participant Groq as Groq LLM (openai/gpt-oss-120b)
+    participant Tools as Python Tools (tools.py)
+    participant DB as SQLite (reservations.db)
+
+    Customer->>Browser: Speak (en-IN) or type reservation message
+    opt Voice Input
+        Browser->>Browser: SpeechRecognition converts audio to transcript
+    end
+    Browser->>API: POST /api/chat {message, history}
+
+    Note over API: Validate GROQ_API_KEY (500) & non-empty message (400)
+
+    alt Human Handoff Keyword Detected
+        API->>API: detect_handoff(message) -> True
+        API-->>Browser: 200 OK {status: "handoff_required", handoff_required: true, response}
+    else Unclear Speech Phrase Detected
+        API->>API: detect_unclear_input(message) -> True
+        API-->>Browser: 200 OK {status: "clarification_required", handoff_required: false, response}
+    else Normal Conversation Flow
+        API->>API: Build system prompt (Asia/Kolkata) + history[-12:]
+        API->>Groq: chat.completions.create(model, messages, tools=TOOLS, tool_choice="auto", temperature=0.1, max_completion_tokens=500)
+        Groq-->>API: Assistant message (text or tool_calls)
+
+        alt Tool Call Requested (e.g., create_reservation or check_reservation)
+            API->>API: Append assistant message & json.loads(arguments)
+            alt create_reservation
+                API->>Tools: create_reservation(name, guests, date, time)
+                Tools->>Tools: Validate name, guests >= 1, date >= today, time HH:MM
+                alt Validation Succeeds
+                    Tools->>DB: INSERT INTO reservations (..., status='request_received')
+                    DB-->>Tools: reservation_id (lastrowid)
+                    Tools-->>API: {status: "success", reservation_id, message}
+                else Validation Fails
+                    Tools-->>API: {error: "..."}
+                end
+            else check_reservation
+                API->>Tools: check_reservation(reservation_id)
+                Tools->>DB: SELECT * FROM reservations WHERE id = ?
+                DB-->>Tools: Row dict or None
+                Tools-->>API: {status: "success", reservation} or {status: "error", message}
+            else Unknown Tool
+                API->>API: result = {"error": "Unknown tool."}
+            end
+
+            API->>API: Append {role: "tool", tool_call_id, content: json.dumps(result)}
+            API->>Groq: Follow-up chat.completions.create(model, messages, temperature=0.1, max_completion_tokens=300)
+            Groq-->>API: Final natural-language explanation
+        end
+
+        API-->>Browser: 200 OK {user_message, response, status: "success", handoff_required: false}
+    end
+
+    Browser->>Browser: Append message to chat UI & conversationHistory
+    opt Not Muted
+        Browser->>Browser: window.speechSynthesis.speak(utterance) [en-IN]
+        Browser-->>Customer: Spoken audio response
+    end
+    Browser-->>Customer: Displayed text response

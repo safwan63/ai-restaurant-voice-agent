@@ -1,0 +1,81 @@
+flowchart TD
+    %% High-Level System Architecture - AI Restaurant Voice Agent
+
+    Customer(["Customer Voice or Text Input"])
+
+    subgraph Frontend["Frontend (Browser - HTML / CSS / JavaScript)"]
+        STT["Speech-to-Text<br/>Web Speech API (en-IN)<br/>SpeechRecognition"]
+        TextInput["Text Input Fallback<br/>(userInput + sendBtn)"]
+        JS["Frontend Controller (script.js)<br/>Conversation History & Fetch Client"]
+        TTS["Text-to-Speech<br/>window.speechSynthesis (en-IN)<br/>with Mute Toggle"]
+        ChatUI["Chat UI (index.html / style.css)<br/>Message Display & Status Text"]
+    end
+
+    subgraph Backend["FastAPI Backend (main.py)"]
+        API["POST /api/chat<br/>(Validates API Key & Non-Empty Message)"]
+        HandoffCheck{"detect_handoff()<br/>11 Handoff Keywords"}
+        UnclearCheck{"detect_unclear_input()<br/>5 Unclear Phrases"}
+        PromptBuilder["System Prompt & History Window<br/>Asia/Kolkata Date Context + Last 12 Messages"]
+        ToolDispatcher["Tool Dispatcher<br/>Executes create_reservation / check_reservation"]
+        ResponseBuilder["JSON Response Builder<br/>status & handoff_required"]
+    end
+
+    subgraph HandoffPath["Human Handoff Detection Path"]
+        HandoffResp["Flag Conversation:<br/>status = 'handoff_required'<br/>handoff_required = true<br/>(Skips LLM & Database)"]
+    end
+
+    subgraph UnclearPath["Unclear Speech Path"]
+        UnclearResp["Request Clarification:<br/>status = 'clarification_required'<br/>handoff_required = false<br/>(Skips LLM & Database)"]
+    end
+
+    subgraph LLM["Groq LLM Service"]
+        GroqModel["Groq Chat Completions API<br/>Model: openai/gpt-oss-120b<br/>temperature: 0.1"]
+        Intent["Intent Understanding &<br/>Natural Language Date Parsing"]
+        Synth["Final AI Response Generation"]
+    end
+
+    subgraph ToolsAndDB["Tools & Persistence Layer"]
+        Tools["Python Tools (tools.py)<br/>create_reservation()<br/>check_reservation()"]
+        DB[("SQLite Database<br/>reservations.db<br/>Table: reservations")]
+    end
+
+    AudioOut(["Customer Audio & Visual Output"])
+
+    %% Input flow
+    Customer -->|"Spoken Audio"| STT
+    Customer -->|"Typed Message"| TextInput
+    STT -->|"Transcript"| JS
+    TextInput -->|"Text"| JS
+
+    %% Backend request
+    JS -->|"HTTP POST /api/chat<br/>{message, history}"| API
+
+    %% Pre-LLM Guardrails
+    API --> HandoffCheck
+    HandoffCheck -->|"Match Found"| HandoffResp
+    HandoffResp --> ResponseBuilder
+
+    HandoffCheck -->|"No Match"| UnclearCheck
+    UnclearCheck -->|"Match Found"| UnclearResp
+    UnclearResp --> ResponseBuilder
+
+    %% Normal LLM path
+    UnclearCheck -->|"Clear Input"| PromptBuilder
+    PromptBuilder --> GroqModel
+    GroqModel --> Intent
+
+    Intent -->|"Tool Call Requested<br/>(tool_choice: auto)"| ToolDispatcher
+    ToolDispatcher --> Tools
+    Tools <-->|"save_reservation() /<br/>get_reservation()"| DB
+    Tools -->|"JSON Tool Result"| Synth
+    GroqModel -->|"Follow-up Call<br/>(No tools param)"| Synth
+
+    Intent -->|"No Tool Call<br/>(Direct Reply)"| ResponseBuilder
+    Synth --> ResponseBuilder
+
+    %% Output flow
+    ResponseBuilder -->|"JSON Response"| JS
+    JS --> ChatUI
+    JS -->|"If not muted"| TTS
+    TTS -->|"Spoken Audio"| AudioOut
+    ChatUI -->|"Rendered Text"| AudioOut
